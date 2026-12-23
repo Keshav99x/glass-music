@@ -17,6 +17,8 @@ let y = null, ready = false, first = null, lastList = '';
 const run = {
   cue: (id) => { turn++; y.cueVideoById(id); }, load: (id) => { turn++; y.loadVideoById(id); }, play: () => { hold = false; if (busy !== turn) y.playVideo(); }, pause: () => { hold = true; if (busy !== turn) y.pauseVideo(); },
   chart: (list) => { y.cuePlaylist({ listType: 'playlist', list }); grab('chart'); },
+  // Reads a playlist the user pasted.
+  read: (list) => { y.cuePlaylist({ listType: 'playlist', list }); grab('read:' + list); },
   // Reads a song's radio, then plays the song itself; without an answer it plays all the same.
   start: (id, t) => {
     y.cuePlaylist({ listType: 'playlist', list: 'RD' + id });

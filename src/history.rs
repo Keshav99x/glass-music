@@ -25,6 +25,8 @@ pub struct Saved {
     /// Liked on YouTube when last read; read again at every start.
     pub loved: Vec<String>,
     pub volume: Option<f32>,
+    /// The playlists made here: name for the app, title, songs.
+    pub lists: Vec<(String, String, Vec<String>)>,
     /// Every play with its time in seconds since 1970, newest first.
     pub log: Vec<(String, i64)>,
 }
@@ -52,6 +54,7 @@ fn read(s: &str) -> Saved {
         likes: ids("likes"),
         unliked: ids("unliked"),
         loved: ids("loved"),
+        lists: v["lists"].as_array().into_iter().flatten().map(|l| (text(&l[0]), text(&l[1]), l[2].as_array().into_iter().flatten().map(text).collect())).filter(|l| !l.0.is_empty()).collect(),
         log: v["log"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_i64()?))).collect(),
         volume: v["volume"].as_f64().map(|v| (v as f32).clamp(0.0, 1.0)),
     }
@@ -59,13 +62,18 @@ fn read(s: &str) -> Saved {
 fn write(s: &Saved) -> String {
     json!({
         "plays": s.plays.iter().take(MOST).map(|t| json!([t.id, t.title, t.artist])).collect::<Vec<_>>(),
-        "likes": s.likes, "unliked": s.unliked, "loved": s.loved, "volume": s.volume,
+        "likes": s.likes, "unliked": s.unliked, "loved": s.loved, "volume": s.volume, "lists": s.lists,
         "log": s.log.iter().take(MOST).map(|(i, t)| json!([i, t])).collect::<Vec<_>>(),
     })
     .to_string()
 }
 pub fn load() -> Saved {
-    file().and_then(|f| std::fs::read_to_string(f).ok()).map(|s| read(&s)).unwrap_or_default()
+    let Some((f, s)) = file().and_then(|f| Some((f.clone(), std::fs::read_to_string(f).ok()?))) else { return Saved::default() };
+    // A damaged file is put aside, because the next save would replace it, playlists and all.
+    if serde_json::from_str::<Value>(&s).is_err() {
+        let _ = std::fs::rename(&f, f.with_extension("damaged"));
+    }
+    read(&s)
 }
 /// Writes beside the old file first, so a crash never leaves half a library.
 pub fn save(s: &Saved) {
@@ -196,7 +204,7 @@ mod tests {
     }
     #[test]
     fn saves_and_loads_the_same() {
-        let s = Saved { plays: vec![Track { id: "a".into(), title: "é \"q\"".into(), artist: "b".into() }], likes: vec!["a".into()], unliked: vec!["c".into()], loved: vec!["d".into()], volume: Some(0.5), log: vec![("a".into(), 9), ("a".into(), 5)] };
+        let s = Saved { plays: vec![Track { id: "a".into(), title: "é \"q\"".into(), artist: "b".into() }], likes: vec!["a".into()], unliked: vec!["c".into()], loved: vec!["d".into()], lists: vec![("here:1".into(), "Road".into(), vec!["a".into(), "c".into()])], volume: Some(0.5), log: vec![("a".into(), 9), ("a".into(), 5)] };
         assert_eq!(read(&write(&s)), s);
         assert_eq!(read("broken"), Saved::default());
     }

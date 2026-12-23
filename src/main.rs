@@ -199,6 +199,9 @@ impl Window {
                 let c = if IsZoomed(hwnd).as_bool() { SC_RESTORE } else { SC_MAXIMIZE };
                 let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(c as usize), LPARAM(0));
             }
+            if let (Some(what), Some(web)) = (fx.browse, &self.web) {
+                web.browse(hwnd, &what, self.scale);
+            }
             if let Some(t) = fx.copy {
                 clip::put(hwnd, &t);
             }
@@ -230,6 +233,14 @@ unsafe fn tour(hwnd: HWND, win: *mut Window) {
             w.toured = 82;
         }
         return;
+    }
+    if std::env::args().any(|a| a == "search") && w.toured > 1 {
+        w.app.try_search(w.toured);
+        if w.toured == 14 {
+            Web::try_click();
+        }
+        w.app.fx.close = w.toured == 46;
+        return w.effects(hwnd);
     }
     if let (Some(id), 2..) = (std::env::args().skip_while(|a| a != "--tour").nth(1).filter(|a| a.len() == 11), w.toured) {
         w.app.try_song(&id, w.toured);
@@ -676,6 +687,7 @@ fn main() -> Result<()> {
         let mut app = App::new();
         if !cfg!(feature = "preview") {
             app.zone = clip::zone();
+            app.keyed = account::keyed();
             app.restore(history::load(), taste::Taste::load());
         }
         let win = Window { app, gfx: None, glass, web: None, wanted: songs::start(hwnd), library: account::start(hwnd), scale, calm: 1, tracking: false, moving: false, on_video: false, given: RECT::default(), drawn: (0, 0), since: Instant::now(), hushed: false, half: None, toured: 0, before_tour: 0 };

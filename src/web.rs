@@ -7,7 +7,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::core::{s, w, Interface, Result, HRESULT, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Shell::{SHCreateMemStream, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Composition::ContainerVisual;
@@ -127,6 +127,27 @@ impl Web {
     pub fn forget(&self) {
         let _ = unsafe { self.core.cast::<ICoreWebView2_2>().and_then(|c| c.CookieManager()).and_then(|m| m.DeleteAllCookies()) };
     }
+    /// Opens YouTube's own search in a window of its own. The song the user clicks there comes back
+    /// as a "picked" line, and the window closes.
+    pub fn browse(&self, hwnd: HWND, what: &str, scale: f32) {
+        if let Err(e) = unsafe { browse(&self.core, hwnd, what, scale) } {
+            note(&format!("YouTube's search didn't open: {:#010x} {}", e.code().0, e.message()));
+        }
+    }
+    /// For `--tour search`: clicks the first song in the search window.
+    pub fn try_click() {
+        unsafe {
+            let Ok(win) = FindWindowW(SEARCH, None) else { return note("test: no search window") };
+            let ctl = GetWindowLongPtrW(win, GWLP_USERDATA) as *mut ICoreWebView2Controller;
+            if !ctl.is_null() {
+                let done = ExecuteScriptCompletedHandler::create(Box::new(|_, out| {
+                    note(&format!("test: clicked {out}"));
+                    Ok(())
+                }));
+                let _ = (*ctl).CoreWebView2().and_then(|c| c.ExecuteScript(w!("(()=>{const a=document.querySelector('ytd-video-renderer a#video-title');a?.click();return a?a.href:location.href})()"), &done));
+            }
+        }
+    }
     pub fn reload(&self) {
         let _ = unsafe { self.core.Navigate(HOME) };
     }
@@ -163,6 +184,131 @@ impl Web {
     pub fn close(&self) {
         let _ = unsafe { self.ctl.Close() };
     }
+}
+
+/// The song in an address of YouTube's website.
+fn song(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://www.youtube.com/").or(url.strip_prefix("https://music.youtube.com/")).or(url.strip_prefix("https://m.youtube.com/"))?;
+    let id = match rest.strip_prefix("shorts/") {
+        Some(id) => id,
+        None => rest.strip_prefix("watch?")?.split('&').find_map(|p| p.strip_prefix("v="))?,
+    };
+    id.get(..11).filter(|i| i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).map(String::from)
+}
+
+const SEARCH: PCWSTR = w!("GlassMusicSearch");
+/// YouTube's own page in a plain window. Its web view hangs on the window, as a boxed controller.
+unsafe extern "system" fn search_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let ctl = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ICoreWebView2Controller;
+    match msg {
+        WM_SIZE if !ctl.is_null() => {
+            let mut a = RECT::default();
+            let _ = GetClientRect(hwnd, &mut a);
+            let _ = (*ctl).SetBounds(a);
+        }
+        WM_SETFOCUS if !ctl.is_null() => {
+            let _ = (*ctl).MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+        WM_DESTROY if !ctl.is_null() => {
+            note("search: window closed");
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            // SAFETY: the pointer came from `Box::into_raw` in `browse` and is dropped only here.
+            let _ = Box::from_raw(ctl).Close();
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+unsafe fn browse(core: &ICoreWebView2, main: HWND, what: &str, scale: f32) -> Result<()> {
+    // One at a time: a new search replaces the last.
+    if let Ok(old) = FindWindowW(SEARCH, None) {
+        let _ = DestroyWindow(old);
+    }
+    let inst = GetModuleHandleW(None)?;
+    let class = WNDCLASSW { lpfnWndProc: Some(search_proc), hInstance: inst.into(), hCursor: LoadCursorW(None, IDC_ARROW)?, hIcon: LoadIconW(inst, PCWSTR(1 as _)).unwrap_or_default(), lpszClassName: SEARCH, ..Default::default() };
+    RegisterClassW(&class);
+    let mut a = RECT::default();
+    GetWindowRect(main, &mut a)?;
+    let (w, h) = (((1000.0 * scale) as i32).min(a.right - a.left), ((760.0 * scale) as i32).min(a.bottom - a.top));
+    let win = CreateWindowExW(WINDOW_EX_STYLE(0), SEARCH, w!("Click a song on YouTube to play it in Glass Music"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, (a.left + a.right - w) / 2, (a.top + a.bottom - h) / 2, w, h, main, None, inst, None)?;
+    let to = format!("https://www.youtube.com/results?search_query={}", crate::account::escape(what));
+    let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |code, ctl| {
+        let next = || -> Result<()> {
+            code?;
+            let ctl = ctl.ok_or(E_POINTER)?;
+            // The user may have closed the window already.
+            if !IsWindow(win).as_bool() {
+                return ctl.Close();
+            }
+            let core = ctl.CoreWebView2()?;
+            let mut a = RECT::default();
+            GetClientRect(win, &mut a)?;
+            ctl.SetBounds(a)?;
+            SetWindowLongPtrW(win, GWLP_USERDATA, Box::into_raw(Box::new(ctl.clone())) as isize);
+            // Nothing plays here; the song plays in the app's own player.
+            core.cast::<ICoreWebView2_8>()?.SetIsMuted(true)?;
+            let once = std::rc::Rc::new(std::cell::Cell::new(false));
+            let picked = move |url: &str| {
+                let found = song(url);
+                // One click can show up in more than one way.
+                if let (Some(id), false) = (&found, once.get()) {
+                    once.set(true);
+                    post(main, WM_SAID, format!("picked{CUT}{id}"));
+                    let _ = PostMessageW(win, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                found.is_some()
+            };
+            let mut t = Default::default();
+            let picked = std::rc::Rc::new(picked);
+            let (picked2, picked3) = (picked.clone(), picked.clone());
+            // YouTube changes pages without loading them, which only shows in the address.
+            core.add_SourceChanged(
+                &SourceChangedEventHandler::create(Box::new(move |core, _| {
+                    if let Some(core) = core {
+                        let mut p = PWSTR::null();
+                        core.Source(&mut p)?;
+                        picked(&take_pwstr(p));
+                    }
+                    Ok(())
+                })),
+                &mut t,
+            )?;
+            core.add_NavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(move |_, a| {
+                    if let Some(a) = a {
+                        let mut p = PWSTR::null();
+                        a.Uri(&mut p)?;
+                        if picked2(&take_pwstr(p)) {
+                            a.SetCancel(true)?;
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut t,
+            )?;
+            core.add_NewWindowRequested(
+                &NewWindowRequestedEventHandler::create(Box::new(move |_, a| {
+                    if let Some(a) = a {
+                        let mut p = PWSTR::null();
+                        a.Uri(&mut p)?;
+                        a.SetHandled(true)?;
+                        picked3(&take_pwstr(p));
+                    }
+                    Ok(())
+                })),
+                &mut t,
+            )?;
+            core.Navigate(&HSTRING::from(&to))?;
+            note("search: window opened");
+            ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+        };
+        if let Err(e) = next() {
+            note(&format!("YouTube's search didn't open: {:#010x} {}", e.code().0, e.message()));
+            let _ = PostMessageW(win, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        Ok(())
+    }));
+    core.cast::<ICoreWebView2_2>()?.Environment()?.CreateCoreWebView2Controller(win, &done)
 }
 
 unsafe fn create(hwnd: HWND) -> Result<()> {
@@ -217,4 +363,18 @@ unsafe fn create(hwnd: HWND) -> Result<()> {
         Ok(())
     }));
     make(PCWSTR::null(), PCWSTR(wide(&dir.join("web")).as_ptr()), options.as_raw(), done.as_raw()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::song;
+    #[test]
+    fn only_a_song_page_counts_as_picked() {
+        let id = Some("tjsckg5t1k8".to_string());
+        assert_eq!(song("https://www.youtube.com/watch?v=tjsckg5t1k8&pp=x"), id);
+        assert_eq!(song("https://www.youtube.com/watch?app=desktop&v=tjsckg5t1k8"), id);
+        assert_eq!(song("https://www.youtube.com/shorts/tjsckg5t1k8"), id);
+        assert_eq!(song("https://www.youtube.com/results?search_query=watch?v=tjsckg5t1k8"), None);
+        assert_eq!(song("https://example.com/watch?v=tjsckg5t1k8"), None);
+    }
 }

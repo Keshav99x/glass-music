@@ -2,6 +2,21 @@
 
 Every push to this repository adds an entry here.
 
+## 0.8.0 - 2026-12-24
+
+### Added
+- Playlists that live on your computer: make, rename and delete them, and add or remove songs. They need no account.
+- Searching YouTube without an account. Press Enter in the search box, then click a song in the YouTube window that opens.
+- Paste a YouTube link into the search box to open a song, or to bring a public playlist over.
+- YouTube playlists from a connected library can be copied to the computer.
+
+### Changed
+- Connecting a Google account is optional, and only offered when you have set up your own Google key.
+- The icon is now amber on dark teal.
+
+### Fixed
+- A damaged library file is put aside instead of being replaced.
+
 ## 0.7.0 - 2026-12-24
 
 First version in this repository.

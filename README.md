@@ -18,12 +18,12 @@ This is a personal project. It isn't made or endorsed by YouTube or Google.
 - **Recommendations that learn:** they follow what you play, skip, like and dislike. The learning happens on your computer.
 - **Queue:** a song you start is followed by songs like it. Songs you queue yourself always come before the recommended ones.
 - **Right-click menu:** start radio, play next, add to queue, add to a playlist, like, don't suggest this, more from this artist, copy link.
-- **Your library:** your YouTube Music playlists and liked songs, once you connect your Google account. You can add songs to your playlists and remove them.
-- **Search:** finds songs the app already knows as you type. Press Enter to search all of YouTube, which needs a connected library.
+- **Playlists:** make as many as you like. They live on your computer, not on YouTube.
+- **Search:** finds songs the app already knows as you type. Press Enter to look on YouTube, and click a song there to bring it into the app. You can also paste a YouTube link.
 - **History:** everything you play in the app, by day. It can also import your YouTube history from Google Takeout.
 - **Visualiser:** optional soft lights that move with the sound.
 
-It plays music without an account. Connecting one adds your library and YouTube search.
+**No account needed.** There is nothing to sign in to and nothing to set up.
 
 ## Install
 
@@ -56,23 +56,12 @@ $link.Save()
 
 If you move the program later, delete the shortcut and make it again. For a new version, replace `glass-music.exe` with the new file under the same name, and the shortcut keeps working.
 
-## Connect your YouTube Music library
+## Playlists
 
-Google asks every app to identify itself, and this project doesn't share its own key. You make one for yourself, for free:
-
-1. Open the [Google Cloud console](https://console.cloud.google.com/) and create a project.
-2. Under **APIs & Services > Library**, turn on **YouTube Data API v3**.
-3. Under **Google Auth Platform**, set up the app as **External**. Then, under **Audience**, add your own Google account as a test user.
-4. Under **Clients**, create a client of type **Desktop app** and download its JSON file. Leave it in your Downloads folder with the name it has, which starts with `client_secret`.
-5. In Glass Music, choose **Connect** at the bottom of the left panel and sign in in your browser.
-
-Good to know:
-
-- Keep the JSON file to yourself.
-- While your Google project is in testing, Google ends the sign-in after 7 days. **Connect** then appears again.
-- Google allows about 100 YouTube searches a day.
-- Hearts in the app stay in the app. They don't change your likes on YouTube.
-- Right-click **Liked music** or a playlist in the left panel to refresh or disconnect the library.
+- **Make one:** press **+** next to *Playlists* in the left panel, type a name and press Enter.
+- **Add a song:** press **+** on the song, or right-click it and choose *Add to a playlist*. You can make a new playlist there too.
+- **Rename or delete one:** right-click it in the left panel, or choose *More* on its page.
+- **Bring one over from YouTube:** copy the link of a public or unlisted playlist, paste it into the search box and press Enter. It brings up to 200 songs, and changes made on YouTube later don't follow.
 
 ## Keyboard
 
@@ -95,11 +84,30 @@ These follow from YouTube's rules for its player:
 
 ## Your data
 
-The app keeps its history, recommendations and settings in `%LOCALAPPDATA%\GlassMusic`. The Google sign-in there is encrypted by Windows for your user account. Delete that folder to remove everything.
+Your playlists, liked songs, history and recommendations stay in `%LOCALAPPDATA%\GlassMusic` on your computer. To back up your playlists, copy `library.json` from there. Delete the folder to remove everything.
+
+The songs, titles and pictures come from YouTube, which sees what you play and search, as it does in a browser.
 
 ## Status
 
-Early version. The tests and checks of the drawing run under Wine, and earlier versions were tried on a Windows 11 PC. The newest parts, which are the queue, search and changing playlists, still need proper use on real Windows.
+Early version. The tests and checks of the drawing run under Wine. Playing, the queue, the YouTube search and bringing over a playlist were tried on a Windows 11 PC. The newest parts still need more everyday use.
+
+## Optional: a YouTube Music library
+
+You don't need this. It is for people who want the app to read and change their own YouTube Music playlists, and who are willing to make a Google key for it.
+
+<details>
+<summary>Steps</summary>
+
+1. Open the [Google Cloud console](https://console.cloud.google.com/), create a project, and turn on **YouTube Data API v3** under **APIs & Services > Library**.
+2. Under **Google Auth Platform**, set up the app as **External** and add your own Google account as a test user under **Audience**.
+3. Under **Clients**, create a client of type **Desktop app** and download its JSON file. Keep it to yourself.
+4. Save that file as `google-client.json` in `%LOCALAPPDATA%\GlassMusic` and start the app again.
+5. Choose **Connect** at the bottom of the left panel and sign in in your browser.
+
+While the Google project is in testing, the sign-in ends after 7 days and **Connect** appears again. Right-click a YouTube playlist to copy it to your computer, so it stays.
+
+</details>
 
 ## Build
 

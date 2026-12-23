@@ -97,6 +97,10 @@ pub fn downloads() -> Option<PathBuf> {
     }
 }
 
+/// Whether the user has set up their own Google client file. Without one, connecting isn't offered.
+pub fn keyed() -> bool {
+    folder().is_some_and(|f| f.join("google-client.json").exists())
+}
 pub fn start(hwnd: HWND) -> Sender<Ask> {
     let (tx, rx) = channel();
     let to = hwnd.0 as isize;
@@ -207,7 +211,7 @@ fn base64(b: &[u8]) -> String {
     }
     s
 }
-fn escape(s: &str) -> String {
+pub fn escape(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 fn unescape(s: &str) -> String {

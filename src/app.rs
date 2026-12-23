@@ -51,6 +51,8 @@ static QUEUE: [S; 4] = [S::L(&[4.0, 5.0, 16.5, 5.0]), S::L(&[4.0, 9.5, 16.5, 9.5
 static LINK: [S; 2] = [S::Box(4.0, 7.0, 9.0, 9.0, 1.5), S::L(&[9.5, 3.8, 16.2, 3.8, 16.2, 10.5])];
 static CROSS: [S; 2] = [S::L(&[5.5, 5.5, 14.5, 14.5]), S::L(&[14.5, 5.5, 5.5, 14.5])];
 static RELOAD: [S; 2] = [S::B(&[15.0, 7.0, 13.6, 4.8, 11.6, 4.0, 10.0, 4.0, 6.7, 4.0, 4.0, 6.7, 4.0, 10.0, 4.0, 13.3, 6.7, 16.0, 10.0, 16.0, 12.8, 16.0, 15.1, 14.2, 15.8, 11.6]), S::L(&[15.4, 3.6, 15.4, 7.4, 11.6, 7.4])];
+static PENCIL: [S; 1] = [S::L(&[4.0, 16.0, 4.6, 12.8, 13.2, 4.2, 15.8, 6.8, 7.2, 15.4, 4.0, 16.0])];
+static CHECK: [S; 1] = [S::L(&[4.5, 10.5, 8.5, 14.5, 15.5, 6.0])];
 static AHEAD: [S; 1] = [S::L(&[8.0, 5.0, 13.0, 10.0, 8.0, 15.0])];
 static BEHIND: [S; 1] = [S::L(&[12.0, 5.0, 7.0, 10.0, 12.0, 15.0])];
 static PERSON: [S; 2] = [S::C(10.0, 7.0, 3.2), S::B(&[4.0, 16.5, 4.0, 12.6, 6.5, 11.8, 10.0, 11.8, 13.5, 11.8, 16.0, 12.6, 16.0, 16.5])];
@@ -92,6 +94,14 @@ pub enum Id {
     Add(usize),
     /// Put the song in this playlist.
     Into(usize),
+    /// Make a playlist, for this song if there is one; the box for its name, and the button that saves it.
+    NewList(Option<usize>),
+    Name,
+    Named,
+    /// The menu of the open playlist.
+    More,
+    /// Open YouTube's own search.
+    Browse,
     /// Take a row out of the open playlist.
     Take(usize),
     Return,
@@ -129,10 +139,19 @@ pub enum Do {
     Forget,
     Refresh,
     Disconnect,
+    Rename,
+    Delete,
+    DeleteNow,
+    Keep,
+    Copy,
 }
 struct Menu {
     /// The menu of the library itself; it has no song.
     library: bool,
+    /// The menu of this playlist; it has no song either.
+    list: Option<usize>,
+    /// Deleting was chosen, and is asked about once more.
+    sure: bool,
     song: usize,
     x: f32,
     y: f32,
@@ -181,12 +200,42 @@ pub enum Library {
     Waiting,
     In,
 }
+/// A new playlist, or a new name for one.
+struct Naming {
+    /// The playlist that gets the name; none makes a new one.
+    list: Option<String>,
+    /// The song that goes into the new playlist.
+    song: Option<usize>,
+    text: String,
+}
+/// Playlists made here live on this computer only. Their names start with this; YouTube's never do.
+const HERE: &str = "here:";
 struct List {
     about: Playlist,
     /// None until YouTube has sent them.
     songs: Option<Vec<usize>>,
     /// YouTube's names for the entries, one for each song.
     entries: Vec<String>,
+}
+
+impl List {
+    fn here(&self) -> bool {
+        self.about.id.starts_with(HERE)
+    }
+}
+
+/// What a pasted YouTube address leads to.
+#[derive(PartialEq, Debug)]
+enum Link {
+    Song(String),
+    Playlist(String),
+}
+fn link(s: &str) -> Option<Link> {
+    let at = s.find("youtu.be/").or(s.find("youtube.com/"))?;
+    let s = &s[at..];
+    let word = |after: &str| -> Option<String> { s.split_once(after).map(|p| p.1.chars().take_while(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).collect()) };
+    let song = ["?v=", "&v=", "youtu.be/", "/shorts/", "/live/"].iter().find_map(|a| word(a)).filter(|i| i.len() == 11);
+    song.map(Link::Song).or(word("list=").filter(|l| l.len() > 11).map(Link::Playlist))
 }
 
 /// The shelves on Home.
@@ -209,6 +258,8 @@ pub struct Fx {
     /// Put this on the clipboard, or type what is there.
     pub copy: Option<String>,
     pub paste: bool,
+    /// Show YouTube's own search for these words, so the user can pick a song there.
+    pub browse: Option<String>,
 }
 
 struct Ripple {
@@ -271,7 +322,14 @@ pub struct App {
     songs: Vec<Song>,
     index: HashMap<String, usize>,
     library: Library,
-    /// What the library has to say, shown on the Account page.
+    /// The user has a Google client file, so their YouTube library can be connected. Nothing needs it.
+    pub keyed: bool,
+    naming: Option<Naming>,
+    /// This YouTube playlist is copied to this computer once its songs are here.
+    copying: Option<String>,
+    /// The player is reading a pasted playlist.
+    reading: bool,
+    /// What the library has to say.
     about: String,
     lists: Vec<List>,
     /// Google allows changes to playlists.
@@ -438,7 +496,7 @@ impl App {
         App {
             w: 1200.0, h: 800.0, maximized: false, motion: true, glass: false, fx: Fx::default(), say: vec![], wanted: vec![], asks: vec![Ask::Refresh(true)], dirty: false,
             levels: [0.0; BANDS], animating: false, calm: false, playing: false, lights: false, page: Page::Home,
-            songs: vec![], index: HashMap::new(), library: Library::Unknown, about: String::new(), lists: vec![], writes: true, asked: Instant::now(), came: (Page::Home, Scroll::default()), sure: None, hold: 0.0, loved_in: false, taste: Taste::default(), picks: vec![], stale: false, peeks: vec![], peeking: false, peeked: 0, looked: HashSet::new(), moved: Instant::now(), asked_all: Instant::now(), fades: None, loved: vec![], likes: vec![], unliked: vec![], recent: vec![], mixes: vec![],
+            songs: vec![], index: HashMap::new(), library: Library::Unknown, about: String::new(), keyed: false, naming: None, copying: None, reading: false, lists: vec![], writes: true, asked: Instant::now(), came: (Page::Home, Scroll::default()), sure: None, hold: 0.0, loved_in: false, taste: Taste::default(), picks: vec![], stale: false, peeks: vec![], peeking: false, peeked: 0, looked: HashSet::new(), moved: Instant::now(), asked_all: Instant::now(), fades: None, loved: vec![], likes: vec![], unliked: vec![], recent: vec![], mixes: vec![],
             chart: vec![], mine: vec![], queue: vec![], origin: None, before: vec![], starting: false, picked: past, logged: false, log: vec![], zone: 0, menu: None, typed: String::new(), typing: false, under: Page::Home, local: vec![], results: vec![], sought: String::new(), seeking: false, answers: HashMap::new(), cur: None, ready: false, loaded: false, note: "Starting YouTube's player".into(),
             time: 0.0, length: 0.0, timed: now, volume: 0.7, shuffle: false, failed: 0, seed: 0x9e37_79b9,
             mouse: (-1.0, -1.0), hits: vec![], down: Id::None, press: None, buttons: HashMap::new(),
@@ -508,6 +566,10 @@ impl App {
             self.songs[i].like = true;
         }
         self.volume = s.volume.unwrap_or(self.volume);
+        for (id, title, songs) in s.lists {
+            let songs: Vec<usize> = songs.iter().map(|i| self.find(i)).collect();
+            self.lists.push(List { about: Playlist { id, title, count: songs.len() }, songs: Some(songs), entries: vec![] });
+        }
         let loved = s.loved.iter().map(|i| self.find(i)).collect();
         self.love(loved);
     }
@@ -518,7 +580,8 @@ impl App {
             let name = |t: &String| if s.given { t.clone() } else { String::new() };
             Track { id: s.id.clone(), title: name(&s.title), artist: name(&s.artist) }
         };
-        Saved { plays: self.recent.iter().map(play).collect(), likes: ids(&self.likes), unliked: ids(&self.unliked), loved: ids(&self.loved), volume: Some(self.volume), log: self.log.iter().map(|(i, at)| (self.songs[*i].id.clone(), *at)).collect() }
+        let lists = self.lists.iter().filter(|l| l.here()).map(|l| (l.about.id.clone(), l.about.title.clone(), ids(l.songs.as_deref().unwrap_or(&[])))).collect();
+        Saved { lists, plays: self.recent.iter().map(play).collect(), likes: ids(&self.likes), unliked: ids(&self.unliked), loved: ids(&self.loved), volume: Some(self.volume), log: self.log.iter().map(|(i, at)| (self.songs[*i].id.clone(), *at)).collect() }
     }
     /// Adds plays from the user's export behind the ones made here.
     pub fn imported(&mut self, r: Result<Export, &'static str>) {
@@ -560,18 +623,10 @@ impl App {
                 }
                 (self.library, self.about) = (Library::Out, why);
                 self.loved_in = false;
-                self.lists.clear();
+                self.relist(|l| l.retain(List::here));
                 if !self.loved.is_empty() {
                     self.love(vec![]);
                     self.dirty = true;
-                }
-                if matches!(self.page, Page::List(_) | Page::Add(_)) {
-                    self.go(Page::Home);
-                }
-                for p in [&mut self.came.0, &mut self.under] {
-                    if let Page::List(_) = p {
-                        *p = Page::Home;
-                    }
                 }
             }
             News::Waiting => (self.library, self.about) = (Library::Waiting, String::new()),
@@ -584,29 +639,18 @@ impl App {
             }
             News::Lists(l) => {
                 (self.library, self.about) = (Library::In, String::new());
-                let was: Vec<String> = self.lists.iter().map(|l| l.about.id.clone()).collect();
                 // The songs already here stay until the new ones arrive.
-                let mut old: HashMap<String, List> = std::mem::take(&mut self.lists).into_iter().map(|l| (l.about.id.clone(), l)).collect();
-                self.lists = l
-                    .into_iter()
-                    .map(|about| {
+                self.relist(|lists| {
+                    let (mut all, theirs): (Vec<List>, Vec<List>) = std::mem::take(lists).into_iter().partition(List::here);
+                    let mut old: HashMap<String, List> = theirs.into_iter().map(|l| (l.about.id.clone(), l)).collect();
+                    all.extend(l.into_iter().map(|about| {
                         let had = old.remove(&about.id);
                         let (songs, entries) = had.map_or((None, vec![]), |l| (l.songs, l.entries));
                         List { about, songs, entries }
-                    })
-                    .collect();
-                let now = |p: Page| match p {
-                    Page::List(i) => was.get(i).and_then(|id| self.lists.iter().position(|l| l.about.id == *id)).map_or(Page::Home, Page::List),
-                    p => p,
-                };
-                let (page, came, under) = (now(self.page), now(self.came.0), now(self.under));
-                (self.came.0, self.under) = (came, under);
-                if let Page::List(i) = page {
-                    self.page = page;
-                    self.asks.push(Ask::Songs(self.lists[i].about.id.clone()));
-                } else if page != self.page {
-                    self.go(page);
-                }
+                    }));
+                    *lists = all;
+                });
+                self.ask_songs();
             }
             News::Results(what, tracks) => {
                 let songs: Vec<usize> = tracks.into_iter().map(|t| self.known(t, false)).collect();
@@ -662,6 +706,10 @@ impl App {
                 } else if let Some(l) = self.lists.iter_mut().find(|l| l.about.id == id) {
                     l.about.count = songs.len();
                     (l.songs, l.entries) = (Some(songs), entries);
+                    if self.copying.as_ref() == Some(&id) {
+                        self.copying = None;
+                        self.copy_list(&id);
+                    }
                 }
             }
         }
@@ -717,8 +765,86 @@ impl App {
         }
     }
     /// Reads the radios of a few favourites. Only while the player has nothing else to do.
+    // ---- playlists on this computer ----
+
+    /// Changes the row of playlists; whatever page was open stays open, also when its place moves.
+    fn relist(&mut self, change: impl FnOnce(&mut Vec<List>)) {
+        let was: Vec<String> = self.lists.iter().map(|l| l.about.id.clone()).collect();
+        change(&mut self.lists);
+        let now = |p: Page| match p {
+            Page::List(i) => was.get(i).and_then(|id| self.lists.iter().position(|l| l.about.id == *id)).map_or(Page::Home, Page::List),
+            p => p,
+        };
+        let (page, came, under) = (now(self.page), now(self.came.0), now(self.under));
+        (self.came.0, self.under) = (came, under);
+        if let Page::List(_) = page {
+            self.page = page;
+        } else if page != self.page {
+            self.go(page);
+        }
+    }
+    /// Asks for the songs of the open playlist, if it is on YouTube.
+    fn ask_songs(&mut self) {
+        if let Page::List(i) = self.page {
+            if !self.lists[i].here() {
+                self.asks.push(Ask::Songs(self.lists[i].about.id.clone()));
+            }
+        }
+    }
+    /// Makes a playlist behind the others that are here, and says where it is.
+    fn new_list(&mut self, title: &str, songs: Vec<usize>) -> usize {
+        // Two made in the same second still get names of their own.
+        let mut n = today();
+        while self.lists.iter().any(|l| l.about.id == format!("{HERE}{n}")) {
+            n += 1;
+        }
+        let at = self.lists.iter().filter(|l| l.here()).count();
+        let mut had = HashSet::new();
+        let songs: Vec<usize> = songs.into_iter().filter(|i| had.insert(*i)).collect();
+        let about = Playlist { id: format!("{HERE}{n}"), title: title.into(), count: songs.len() };
+        self.relist(|l| l.insert(at, List { about, songs: Some(songs), entries: vec![] }));
+        self.dirty = true;
+        at
+    }
+    fn copy_list(&mut self, id: &str) {
+        let Some(l) = self.lists.iter().find(|l| l.about.id == id) else { return };
+        let (title, songs) = (l.about.title.clone(), l.songs.clone().unwrap_or_default());
+        self.new_list(&title, songs);
+        self.tell(format!("{title} is now on this computer too"));
+    }
+    fn name_list(&mut self, list: Option<usize>, song: Option<usize>) {
+        let about = list.map(|n| self.lists[n].about.clone());
+        self.naming = Some(Naming { text: about.as_ref().map(|a| a.title.clone()).unwrap_or_default(), list: about.map(|a| a.id), song });
+        self.typing = true;
+    }
+    fn named(&mut self) {
+        self.typing = false;
+        let Some(n) = self.naming.take() else { return };
+        let title = n.text.trim();
+        if title.is_empty() {
+            return;
+        }
+        if let Some(id) = n.list {
+            if let Some(l) = self.lists.iter_mut().find(|l| l.about.id == id) {
+                l.about.title = title.into();
+                self.dirty = true;
+            }
+            return;
+        }
+        let at = self.new_list(title, n.song.into_iter().collect());
+        match n.song {
+            Some(i) => {
+                if let Page::Add(_) = self.page {
+                    self.go_back();
+                }
+                self.tell(format!("Added {} to {title}", self.names(i).0));
+            }
+            None => self.go(Page::List(at)),
+        }
+    }
+
     fn explore(&mut self) {
-        if self.peeking || self.playing || !self.loaded || self.time > 0.0 || self.peeked >= 12 {
+        if self.peeking || self.reading || self.playing || !self.loaded || self.time > 0.0 || self.peeked >= 12 {
             return;
         }
         self.peeks = self.ask_taste(|t, k| t.seeds(k, 6));
@@ -857,6 +983,28 @@ impl App {
         let ids = |l: &[usize]| l.iter().take(4).map(|i| self.songs[*i].id.clone()).collect::<Vec<_>>().join(",");
         crate::stats::note(&format!("test: playing {:?}, yours {}, next {} of {}", self.cur.map(|i| &self.songs[i].id), ids(&self.mine), ids(&self.queue), self.queue.len()));
     }
+    /// For `--tour search`: a search without an account, then a pasted playlist.
+    pub fn try_search(&mut self, step: u32) {
+        match step {
+            2 => {
+                (self.library, self.keyed) = (Library::Out, false);
+                self.lists.clear();
+                self.click(Id::Find, None);
+                self.typed.clear();
+                "mellow piano\r".chars().for_each(|c| self.text(c));
+            }
+            26 => self.pause(),
+            28 => {
+                self.click(Id::Find, None);
+                self.typed.clear();
+                format!("https://www.youtube.com/playlist?list={CHART}\r").chars().for_each(|c| self.text(c));
+            }
+            _ => {}
+        }
+        if step % 5 == 0 {
+            crate::stats::note(&format!("test: page {:?}, song {:?}, playing {}, results {}, lists {:?}, note {}", self.page, self.cur.map(|i| &self.songs[i].id), self.playing, self.results.len(), self.lists.iter().map(|l| (&l.about.title, l.about.count)).collect::<Vec<_>>(), self.note));
+        }
+    }
     pub fn quiet(&mut self, v: f32) {
         self.volume = v;
         self.say.push(line(&["vol", &(v * 100.0).round().to_string()]));
@@ -920,6 +1068,14 @@ impl App {
                     }
                     return;
                 }
+                if at(1).starts_with("read:") {
+                    let songs: Vec<usize> = ids.iter().map(|s| self.find(s)).collect();
+                    let n = self.new_list("New playlist", songs);
+                    self.go(Page::List(n));
+                    self.name_list(Some(n), None);
+                    self.tell(format!("{} songs are on this computer now. Give the playlist a name", ids.len()));
+                    return self.read_done();
+                }
                 if at(1) == "chart" {
                     let ids: Vec<usize> = ids.iter().map(|s| self.find(s)).collect();
                     self.note.clear();
@@ -945,6 +1101,12 @@ impl App {
                     self.peek();
                 }
             }
+            "nolist" if at(1).starts_with("read:") => {
+                self.tell("That playlist can't be read. It has to be public or unlisted".into());
+                self.read_done();
+            }
+            // Chosen in YouTube's own search.
+            "picked" if at(1).len() == 11 => self.pick(at(1)),
             "nolist" => self.note = "YouTube's chart didn't load".into(),
             "state" => {
                 // What the player still says about the song before this one doesn't count.
@@ -983,7 +1145,7 @@ impl App {
                 (self.time, self.length) = (at(1).parse().unwrap_or(0.0), at(2).parse().unwrap_or(0.0));
                 self.timed = Instant::now();
             }
-            "error" if self.peeking => {}
+            "error" if self.peeking || self.reading => {}
             "error" => {
                 if let Some(i) = self.cur {
                     self.taste.refuse(&self.songs[i].id);
@@ -1012,6 +1174,31 @@ impl App {
         }
     }
 
+    /// The player held a playlist to read it; it gets its song back.
+    fn read_done(&mut self) {
+        self.reading = false;
+        if let Some(i) = self.cur {
+            self.say.push(line(&["cue", &self.songs[i].id]));
+            self.loaded = true;
+        }
+    }
+    /// A song from outside the app: it joins the results, and plays unless something else does.
+    fn pick(&mut self, id: &str) {
+        crate::stats::note(&format!("search: picked {id}"));
+        let i = self.find(id);
+        if self.page != Page::Search {
+            self.search_box();
+        }
+        self.typing = false;
+        self.sought = self.typed.trim().into();
+        self.results.retain(|r| *r != i);
+        self.results.insert(0, i);
+        if self.playing {
+            self.tell("Your song is at the top of the results. Right-click it to queue it".into());
+        } else {
+            self.begin(i);
+        }
+    }
     fn choose(&mut self, i: usize) {
         self.learn();
         (self.peeking, self.peeks) = (false, vec![]);
@@ -1217,7 +1404,10 @@ impl App {
     pub fn mouse_down(&mut self, x: f32, y: f32) {
         self.mouse = (x, y);
         self.down = self.hit(x, y);
-        self.typing &= matches!(self.down, Id::Find | Id::Empty);
+        self.typing &= matches!(self.down, Id::Find | Id::Empty | Id::Name | Id::Named);
+        if !self.typing && !matches!(self.down, Id::Name | Id::Named) {
+            self.naming = None;
+        }
         let under: Vec<Axis> = self.areas.iter().filter(|a| a.0.has(x, y)).map(|a| a.1).collect();
         for a in under {
             let s = self.list(a);
@@ -1345,8 +1535,20 @@ impl App {
             Id::AllLiked => self.go(Page::Liked),
             Id::AllYours => self.go(Page::You),
             Id::Into(n) => {
-                if let (Page::Add(i), Some(l)) = (self.page, self.lists.get(n)) {
+                if let (Page::Add(i), Some(l)) = (self.page, self.lists.get_mut(n)) {
                     let (id, title) = (l.about.id.clone(), l.about.title.clone());
+                    if l.here() {
+                        let songs = l.songs.get_or_insert_with(Vec::new);
+                        let new = !songs.contains(&i);
+                        if new {
+                            songs.push(i);
+                            l.about.count = songs.len();
+                            self.dirty = true;
+                        }
+                        self.go_back();
+                        let name = self.names(i).0;
+                        return self.tell(if new { format!("Added {name} to {title}") } else { format!("{name} is already in {title}") });
+                    }
                     self.asks.push(Ask::Add(id, self.songs[i].id.clone()));
                     self.go_back();
                     self.tell(format!("Adding to {title}"));
@@ -1354,7 +1556,17 @@ impl App {
             }
             Id::Take(n) => {
                 let Page::List(p) = self.page else { return };
-                let l = &self.lists[p];
+                let l = &mut self.lists[p];
+                if l.here() {
+                    let title = l.about.title.clone();
+                    if let Some(s) = l.songs.as_mut().filter(|s| n < s.len()) {
+                        let i = s.remove(n);
+                        l.about.count = s.len();
+                        self.dirty = true;
+                        self.tell(format!("Took {} out of {title}", self.names(i).0));
+                    }
+                    return;
+                }
                 let (Some(e), Some(i)) = (l.entries.get(n).cloned(), l.songs.as_ref().and_then(|s| s.get(n)).copied()) else { return };
                 if self.sure.as_ref() == Some(&e) {
                     self.asks.push(Ask::Remove(l.about.id.clone(), e));
@@ -1390,6 +1602,15 @@ impl App {
                     self.queue_from(i, self.now().max(0.1));
                 }
             }
+            Id::NewList(song) => self.name_list(None, song),
+            Id::Name => self.typing = true,
+            Id::Named => self.named(),
+            Id::More => {
+                if let (Page::List(n), (x, y)) = (self.page, at.unwrap_or(self.mouse)) {
+                    self.menu = Some(Menu { library: false, list: Some(n), sure: false, song: 0, x, y, row: None, queued: false, at: Instant::now() });
+                }
+            }
+            Id::Browse => self.fx.browse = Some(self.typed.trim().into()),
             Id::Here => self.click(Id::Now, None),
             Id::Find => self.search_box(),
             Id::Empty => {
@@ -1418,8 +1639,9 @@ impl App {
             Id::Here => self.cur,
             _ => None,
         });
-        let library = self.library == Library::In && ids.iter().any(|i| matches!(i, Id::Nav(Page::Liked | Page::List(_))));
-        self.menu = song.or(library.then_some(0)).map(|song| Menu { library, song, x, y, row, queued, at: Instant::now() });
+        let list = ids.iter().find_map(|i| if let Id::Nav(Page::List(n)) = i { Some(*n) } else { None });
+        let library = self.library == Library::In && ids.contains(&Id::Nav(Page::Liked));
+        self.menu = song.or((library || list.is_some()).then_some(0)).map(|song| Menu { library, list, sure: false, song, x, y, row, queued, at: Instant::now() });
     }
     pub fn unmenu(&mut self) {
         self.menu = None;
@@ -1427,6 +1649,13 @@ impl App {
     fn menu_lines(&self, m: &Menu) -> Vec<(Do, &'static str, &'static [S])> {
         if m.library {
             return vec![(Do::Refresh, "Refresh the library", &RELOAD), (Do::Disconnect, "Disconnect the library", &CROSS)];
+        }
+        if let Some(n) = m.list {
+            return match self.lists[n].here() {
+                true if m.sure => vec![(Do::DeleteNow, "Delete it for good", &CROSS), (Do::Keep, "Keep it", &BEHIND)],
+                true => vec![(Do::Rename, "Rename", &PENCIL), (Do::Delete, "Delete the playlist", &CROSS)],
+                false => vec![(Do::Copy, "Copy to this computer", &PLUS), (Do::Refresh, "Refresh the library", &RELOAD), (Do::Disconnect, "Disconnect the library", &CROSS)],
+            };
         }
         let s = &self.songs[m.song];
         let mut l: Vec<(Do, &'static str, &'static [S])> = vec![(Do::Radio, "Start radio", &STAR), (Do::PlayNext, "Play next", &NEXT_UP)];
@@ -1436,11 +1665,9 @@ impl App {
         if !self.mine.contains(&m.song) {
             l.push((Do::Queue, "Add to queue", &QUEUE));
         }
-        if self.library == Library::In {
-            l.push((Do::Playlist, "Add to a playlist", &PLUS));
-        }
-        if let (Page::List(p), Some(n), true) = (self.page, m.row, self.writes) {
-            if self.lists[p].entries.len() > n {
+        l.push((Do::Playlist, "Add to a playlist", &PLUS));
+        if let (Page::List(p), Some(n)) = (self.page, m.row) {
+            if self.lists[p].here() || self.writes && self.lists[p].entries.len() > n {
                 l.push((Do::TakeOut, "Remove from this playlist", &LESS));
             }
         }
@@ -1472,6 +1699,26 @@ impl App {
                 self.asks.push(Ask::Disconnect);
                 // The player's own sign-in goes too.
                 self.say.push("forget".into());
+            }
+            Do::Rename => self.name_list(m.list, None),
+            Do::Delete => self.menu = Some(Menu { sure: true, at: Instant::now(), ..m }),
+            Do::DeleteNow => {
+                if let Some(id) = m.list.map(|n| self.lists[n].about.id.clone()) {
+                    self.relist(|l| l.retain(|l| l.about.id != id));
+                    self.dirty = true;
+                }
+            }
+            Do::Keep => {}
+            Do::Copy => {
+                if let Some(l) = m.list.map(|n| &self.lists[n]) {
+                    let (id, here) = (l.about.id.clone(), l.songs.is_some());
+                    if here {
+                        self.copy_list(&id);
+                    } else {
+                        self.copying = Some(id.clone());
+                        self.asks.push(Ask::Songs(id));
+                    }
+                }
             }
             Do::Playlist => self.click(Id::Add(i), None),
             Do::TakeOut => {
@@ -1518,29 +1765,37 @@ impl App {
             self.go(Page::Search);
             self.under = from;
         }
-        self.typing = true;
+        (self.typing, self.naming) = (true, None);
     }
     /// A typed character, as Windows sends it.
     pub fn text(&mut self, c: char) {
+        let naming = self.naming.is_some();
+        let (t, most) = match &mut self.naming {
+            Some(n) => (&mut n.text, 60),
+            None => (&mut self.typed, 200),
+        };
         match c {
-            '\u{8}' => drop(self.typed.pop()),
+            '\u{8}' => drop(t.pop()),
             '\u{7f}' => {
-                let t = self.typed.trim_end();
-                self.typed.truncate(t.rfind(' ').map_or(0, |n| n + 1));
+                let end = t.trim_end().rfind(' ').map_or(0, |n| n + 1);
+                t.truncate(end);
             }
+            '\r' if naming => return self.named(),
             '\r' => return self.search(),
             '\u{1b}' => {
-                self.typing = false;
+                (self.typing, self.naming) = (false, None);
                 return;
             }
             '\u{16}' => {
                 self.fx.paste = true;
                 return;
             }
-            c if !c.is_control() && self.typed.chars().count() < 100 => self.typed.push(c),
+            c if !c.is_control() && t.chars().count() < most => t.push(c),
             _ => return,
         }
-        self.look();
+        if !naming {
+            self.look();
+        }
     }
     /// Finds the typed words among the songs the app knows.
     fn look(&mut self) {
@@ -1570,16 +1825,29 @@ impl App {
     /// Asks YouTube. Google allows few of these a day, so only when Enter is pressed.
     fn search(&mut self) {
         let what = self.typed.trim().to_string();
+        match link(&what) {
+            Some(Link::Song(id)) => return self.pick(&id),
+            Some(Link::Playlist(_)) if self.playing => return self.tell("Pause the song first. The player reads the playlist".into()),
+            Some(Link::Playlist(id)) if self.ready => {
+                (self.reading, self.peeking, self.loaded) = (true, false, false);
+                self.peeks.clear();
+                self.tell("Reading the playlist".into());
+                return self.say.push(line(&["read", &id]));
+            }
+            _ => {}
+        }
+        if !what.is_empty() && self.library != Library::In {
+            self.fx.browse = Some(what);
+            return;
+        }
         if what.is_empty() || what == self.sought {
             return;
         }
         if let Some(a) = self.answers.get(&what) {
             (self.results, self.sought) = (a.clone(), what);
-        } else if self.library == Library::In {
+        } else {
             (self.sought, self.seeking) = (what.clone(), true);
             self.asks.push(Ask::Search(what));
-        } else {
-            self.tell("Connect your library in the side panel to search YouTube".into());
         }
     }
 
@@ -1615,14 +1883,12 @@ impl App {
         }
         let from = self.chosen_now(self.chosen.1.elapsed().as_secs_f32() * 1000.0);
         self.page = p;
-        (self.sure, self.menu, self.typing) = (None, None, false);
+        (self.sure, self.menu, self.typing, self.naming) = (None, None, false, None);
         self.page_scroll = Scroll::default();
         self.turned = Instant::now();
         self.chosen = (from, Instant::now());
-        if let Page::List(i) = p {
-            // Always asked for again, because it may have changed on the website.
-            self.asks.push(Ask::Songs(self.lists[i].about.id.clone()));
-        }
+        // Always asked for again, because it may have changed on the website.
+        self.ask_songs();
     }
     /// The page whose tab is lit; choosing a playlist belongs to the page it started from.
     fn place(&self) -> Page {
@@ -1871,6 +2137,7 @@ impl App {
         g.glass(a, 14.0, rgba(0xffffff, 0.23), rgba(0xffffff, 0.14), rgba(0xffffff, 0.26));
         // Connecting only shows up while there is something to connect.
         let ask = match self.library {
+            _ if !self.keyed => None,
             Library::Out => Some(("Library not connected", "Connect")),
             Library::Waiting => Some(("Finish in your browser", "Open the page again")),
             Library::In if !self.writes => Some(("Playlists can't be changed", "Connect again")),
@@ -1905,10 +2172,20 @@ impl App {
             g.icon(icon, 32.0, y + 12.0, 20.0, INK);
             g.text(name, if p == self.place() { Font::Bold } else { Font::Body }, r(64.0, y, 124.0, 44.0), Align::Left, INK);
         }
+        if let Some(n) = &self.naming {
+            let (t, q) = (n.text.clone(), r(18.0, LISTS - 40.0, 180.0, 36.0));
+            self.button(Id::Name, q, 0.0, dt);
+            g.glass(q, 10.0, rgba(0xffffff, 0.30), rgba(0xffffff, 0.20), rgba(0xffffff, 0.50));
+            self.field(g, &t, "Playlist name", r(q.x + 12.0, q.y, q.w - 50.0, q.h), self.typing);
+            self.icon(g, Id::Named, r(q.x + q.w - 36.0, q.y, 36.0, 36.0), &CHECK, INK, 0.0, dt);
+        } else {
+            g.text("Playlists", Font::Bold, r(32.0, LISTS - 34.0, 120.0, 24.0), Align::Left, MUTED);
+            self.icon(g, Id::NewList(None), r(162.0, LISTS - 40.0, 36.0, 36.0), &PLUS, INK, 0.0, dt);
+        }
         if count == 0 {
+            g.text("Make one with +", Font::Body, r(32.0, LISTS + 4.0, 156.0, 24.0), Align::Left, MUTED);
             return;
         }
-        g.text("Playlists", Font::Bold, r(32.0, LISTS - 32.0, 156.0, 24.0), Align::Left, MUTED);
         g.clip(shelf);
         let first = self.hits.len();
         for i in 0..count {
@@ -1936,29 +2213,31 @@ impl App {
     fn draw_find(&mut self, g: &mut Gfx, dt: f32) {
         let a = r(216.0, 8.0, (self.w - 604.0).min(460.0), 36.0);
         let b = self.button(Id::Find, a, 0.0, dt);
-        let k = if self.typing { 1.0 } else { b.hover.clamp(0.0, 1.0) * 0.5 };
+        let k = if self.typing && self.naming.is_none() { 1.0 } else { b.hover.clamp(0.0, 1.0) * 0.5 };
         g.glass(a, 18.0, rgba(0xffffff, 0.16 + 0.12 * k), rgba(0xffffff, 0.10 + 0.08 * k), rgba(0xffffff, 0.20 + 0.30 * k));
         g.icon(&GLASS, a.x + 12.0, a.y + 8.0, 20.0, INK);
         let room = r(a.x + 42.0, a.y, a.w - 84.0, a.h);
-        // The end of a long text stays in view.
-        let mut t = self.typed.clone();
-        while g.width(&t, Font::Body) > room.w - 4.0 {
-            t.remove(0);
-        }
-        if t.is_empty() {
-            g.text("Search songs and artists", Font::Body, room, Align::Left, MUTED);
-        } else {
-            g.text(&t, Font::Body, room, Align::Left, INK);
+        let t = self.typed.clone();
+        self.field(g, &t, "Search songs, or paste a YouTube link", room, self.typing && self.naming.is_none());
+        if !t.is_empty() {
             self.icon(g, Id::Empty, r(a.x + a.w - 40.0, a.y, 36.0, 36.0), &CROSS, INK, 0.0, dt);
         }
-        if self.typing {
+    }
+    /// Typed text with its cursor. The end of a long text stays in view.
+    fn field(&self, g: &mut Gfx, text: &str, hint: &str, a: R, typing: bool) {
+        let mut t = text.to_string();
+        while !t.is_empty() && g.width(&t, Font::Body) > a.w - 4.0 {
+            t.remove(0);
+        }
+        g.text(if t.is_empty() { hint } else { &t }, Font::Body, a, Align::Left, if t.is_empty() { MUTED } else { INK });
+        if typing {
             let end = if t.is_empty() { 0.0 } else { g.width(&t, Font::Body) + if t.ends_with(' ') { 4.0 } else { 1.0 } };
-            g.rrect(r(room.x + end, a.y + 9.0, 2.0, 18.0), 1.0, self.accent());
+            g.rrect(r(a.x + end, a.y + 9.0, 2.0, a.h - 18.0), 1.0, self.accent());
         }
     }
     fn draw_menu(&mut self, g: &mut Gfx, dt: f32) {
         let Some(m) = &self.menu else { return };
-        let (lines, song, library, t) = (self.menu_lines(m), m.song, m.library, m.at.elapsed().as_secs_f32() / 0.16);
+        let (lines, song, library, list, t) = (self.menu_lines(m), m.song, m.library, m.list, m.at.elapsed().as_secs_f32() / 0.16);
         let (w, h) = (236.0, lines.len() as f32 * 38.0 + 60.0);
         let (mut x, mut y) = (m.x.min(self.w - w - 8.0), m.y.min(self.h - h - 8.0).max(8.0));
         // YouTube's rules: nothing may cover the video.
@@ -1980,7 +2259,10 @@ impl App {
         let a = r(x, y, w, h);
         g.glow(a, 14.0, 18.0, rgba(0x05030c, 0.10));
         g.glass(a, 14.0, rgba(0x33284f, 0.98), rgba(0x1f1738, 0.98), rgba(0xffffff, 0.28));
-        let (title, artist) = if library { ("YouTube Music library".into(), format!("{} playlists, {} liked songs", self.lists.len(), self.loved.len())) } else { self.names(song) };
+        let (title, artist) = if let Some(l) = list.map(|n| &self.lists[n]) {
+            let n = l.about.count;
+            (l.about.title.clone(), format!("{n} song{}, {}", if n == 1 { "" } else { "s" }, if l.here() { "on this computer" } else { "on YouTube" }))
+        } else if library { ("YouTube Music library".into(), format!("{} playlists, {} liked songs", self.lists.len(), self.loved.len())) } else { self.names(song) };
         g.text(&title, Font::Bold, r(x + 16.0, y + 8.0, w - 32.0, 20.0), Align::Left, INK);
         g.text(&artist, Font::Body, r(x + 16.0, y + 27.0, w - 32.0, 20.0), Align::Left, MUTED);
         let mut y = y + 53.0;
@@ -2053,7 +2335,7 @@ impl App {
             Page::List(i) => {
                 let l = &self.lists[i];
                 waiting = l.songs.is_none();
-                (title, say) = (l.about.title.clone(), if waiting && self.about.is_empty() { "Loading the songs".into() } else if waiting { self.about.clone() } else { "This playlist has no songs that can be played".into() });
+                (title, say) = (l.about.title.clone(), if waiting && self.about.is_empty() { "Loading the songs".into() } else if waiting { self.about.clone() } else if l.here() { "Nothing here yet. Press + on a song to add it".into() } else { "This playlist has no songs that can be played".into() });
             }
             _ => {}
         }
@@ -2072,6 +2354,10 @@ impl App {
             }
             return y;
         } else if self.page == Page::Search {
+            if !self.typed.trim().is_empty() {
+                let left = x + w - g.width("Look on YouTube", Font::Body) - 40.0;
+                self.pill(g, Id::Browse, "Look on YouTube", None, left, y - 50.0, false, 0.0, dt);
+            }
             if !rows.is_empty() && (self.seeking || self.sought.is_empty()) {
                 g.text(&say, Font::Body, r(x, y - 8.0, w, 20.0), Align::Left, MUTED);
                 y += 24.0;
@@ -2089,12 +2375,19 @@ impl App {
             g.text(&format!("{n} song{}", if n == 1 { "" } else { "s" }), Font::Body, r(x, y - 8.0, w, 20.0), Align::Left, MUTED);
             y += 24.0;
             let next = self.pill(g, Id::PlayAll, "Play", None, x, y, false, 0.0, dt);
-            self.pill(g, Id::MixAll, "Shuffle", None, next, y, false, 0.0, dt);
+            let next = self.pill(g, Id::MixAll, "Shuffle", None, next, y, false, 0.0, dt);
+            if let Page::List(_) = self.page {
+                self.pill(g, Id::More, "More", None, next, y, false, 0.0, dt);
+            }
             y += 60.0;
         }
         if rows.is_empty() {
             g.text(&say, Font::Body, r(x, y, w, 24.0), Align::Left, MUTED);
             y += 24.0;
+            if matches!(self.page, Page::List(n) if self.lists[n].here()) {
+                self.pill(g, Id::More, "More", None, x, y + 12.0, false, 0.0, dt);
+                y += 60.0;
+            }
             if waiting && !self.about.is_empty() {
                 self.pill(g, Id::Refresh, "Try again", None, x, y + 12.0, false, 0.0, dt);
                 y += 60.0;
@@ -2126,15 +2419,17 @@ impl App {
         g.text(&title, Font::Bold, r(x + 116.0, y + 8.0, w - 116.0, 20.0), Align::Left, INK);
         g.text(&artist, Font::Body, r(x + 116.0, y + 28.0, w - 116.0, 20.0), Align::Left, MUTED);
         y += 72.0;
-        let next = self.pill(g, Id::Return, "Back", None, x, y, false, 0.0, dt);
-        if self.library != Library::In || !self.writes {
-            self.pill(g, Id::Connect, "Connect", None, next, y, false, 0.0, dt);
-            let why = if self.library == Library::Waiting { "Finish signing in in your browser" } else { "Connect to let the app change your playlists" };
-            g.text(why, Font::Body, r(x, y + 60.0, w, 20.0), Align::Left, MUTED);
-            return y + 84.0;
-        }
+        self.pill(g, Id::Return, "Back", None, x, y, false, 0.0, dt);
         y += 60.0;
-        for n in 0..self.lists.len() {
+        let q = r(x - 12.0, y, w + 24.0, 54.0);
+        let b = self.button(Id::NewList(Some(i)), q, 0.0, dt);
+        App::hover(g, q, 10.0, b.hover);
+        g.icon(&PLUS, x + 2.0, y + 17.0, 20.0, self.accent());
+        g.text("New playlist", Font::Bold, r(x + 36.0, y, w - 40.0, 54.0), Align::Left, self.accent());
+        y += 56.0;
+        // YouTube's own playlists only where Google allows changes.
+        let theirs = self.library == Library::In && self.writes;
+        for n in (0..self.lists.len()).filter(|n| theirs || self.lists[*n].here()).collect::<Vec<_>>() {
             if y > inner.y - 60.0 && y < inner.y + inner.h {
                 let q = r(x - 12.0, y, w + 24.0, 54.0);
                 let b = self.button(Id::Into(n), q, 0.0, dt);
@@ -2314,10 +2609,10 @@ impl App {
         g.text(&count, Font::Body, r(a.x + 6.0, a.y, 24.0, a.h), Align::Right, if now { self.accent() } else { MUTED });
         self.art(g, i, r(a.x + 44.0, a.y + 8.0, 71.0, 40.0), 6.0, false);
         let mut left = heart.x;
-        if self.library == Library::In {
-            left -= 44.0;
-            self.icon(g, Id::Add(i), r(left, heart.y, 44.0, 44.0), &PLUS, INK, -4.0, dt);
-            if let (Page::List(p), true) = (self.page, self.writes) {
+        left -= 44.0;
+        self.icon(g, Id::Add(i), r(left, heart.y, 44.0, 44.0), &PLUS, INK, -4.0, dt);
+        if let Page::List(p) = self.page {
+            if self.lists[p].here() || self.library == Library::In && self.writes {
                 left -= 44.0;
                 let sure = self.sure.is_some() && self.lists[p].entries.get(n - 1) == self.sure.as_ref();
                 self.icon(g, Id::Take(n - 1), r(left, heart.y, 44.0, 44.0), &LESS, if sure { self.accent() } else { INK }, 4.0, dt);
@@ -2466,10 +2761,8 @@ impl App {
         self.icon(g, Id::Like, sq(x + 196.0), if like { &FULL_HEART } else { &LIKE }, lit(like, self), -4.0, dt);
         self.icon(g, Id::Dislike, sq(x + 244.0), if nope { &NOPED } else { &NOPE }, lit(nope, self), 4.0, dt);
         x += 306.0;
-        if self.library == Library::In {
-            self.icon(g, Id::Add(cur), sq(x - 14.0), &PLUS, INK, -4.0, dt);
-            x += 44.0;
-        }
+        self.icon(g, Id::Add(cur), sq(x - 14.0), &PLUS, INK, -4.0, dt);
+        x += 44.0;
 
         let mut e = a.x + a.w - 14.0 - 44.0;
         let now = self.page == Page::Now;
@@ -2611,7 +2904,7 @@ mod tests {
     fn songs_queued_by_the_user_come_before_all_others() {
         let mut a = app();
         let ids = |a: &App| a.mine.clone();
-        a.menu = Some(Menu { library: false, song: 5, x: 0.0, y: 0.0, row: None, queued: false, at: Instant::now() });
+        a.menu = Some(Menu { library: false, list: None, sure: false, song: 5, x: 0.0, y: 0.0, row: None, queued: false, at: Instant::now() });
         a.act(Do::Queue);
         a.enqueue(6, false);
         a.enqueue(3, false);
@@ -2732,7 +3025,7 @@ mod tests {
         assert_eq!(b.heads(), [(0, "Today".to_string())]);
         b.log[2].1 -= 86_400 * 400;
         assert_eq!(b.heads().len(), 2);
-        b.menu = Some(Menu { library: false, song: b.log[1].0, x: 0.0, y: 0.0, row: Some(1), queued: false, at: Instant::now() });
+        b.menu = Some(Menu { library: false, list: None, sure: false, song: b.log[1].0, x: 0.0, y: 0.0, row: Some(1), queued: false, at: Instant::now() });
         b.act(Do::Forget);
         assert_eq!((b.log.len(), b.recent.len()), (2, 1));
     }
@@ -2888,6 +3181,98 @@ mod tests {
         a.news(News::Removed("P0".into(), "E1".into()));
         assert_eq!(a.lists[0].songs.as_ref().unwrap()[..], [3, 5, 0, 2, 7]);
         assert_eq!(a.lists[0].entries.len(), 5);
+    }
+    #[test]
+    fn playlists_live_here_without_an_account() {
+        let mut a = app();
+        a.lists.clear();
+        a.library = Library::Out;
+        let write = |a: &mut App, t: &str| t.chars().for_each(|c| a.text(c));
+        a.click(Id::NewList(None), None);
+        write(&mut a, "Rain\r");
+        assert_eq!((a.page, a.lists[0].about.title.as_str(), a.typing), (Page::List(0), "Rain", false));
+        assert!(a.typed.is_empty() && a.rows().is_empty() && a.dirty);
+        // A song goes in once, from any page, and a new playlist can be made for it.
+        a.go(Page::Home);
+        for _ in 0..2 {
+            a.click(Id::Add(4), None);
+            a.click(Id::Into(0), None);
+        }
+        assert_eq!((a.page, a.lists[0].songs.clone(), a.lists[0].about.count), (Page::Home, Some(vec![4]), 1));
+        a.click(Id::Add(3), None);
+        a.click(Id::NewList(Some(3)), None);
+        write(&mut a, "Drive\r");
+        assert_eq!((a.page, a.lists[1].songs.clone()), (Page::Home, Some(vec![3])));
+        assert_ne!(a.lists[0].about.id, a.lists[1].about.id);
+        // They come back after a restart, and Google's coming and going leaves them alone.
+        let mut b = app();
+        b.lists.clear();
+        b.restore(a.saved(), Taste::default());
+        assert_eq!(b.lists[1].about, a.lists[1].about);
+        b.go(Page::List(1));
+        b.news(News::Lists(vec![Playlist { id: "P1".into(), title: "Road".into(), count: 2 }]));
+        assert_eq!((b.lists.len(), b.page), (3, Page::List(1)));
+        b.news(News::Out(String::new()));
+        assert_eq!((b.lists.len(), b.page), (2, Page::List(1)));
+        assert!(a.asks.is_empty() && !b.asks.iter().any(|k| matches!(k, Ask::Songs(id) if id.starts_with(HERE))), "Google is never asked about them");
+        // Renaming, taking a song out, and deleting, which is asked about once more.
+        b.click(Id::More, Some((0.0, 0.0)));
+        b.act(Do::Rename);
+        write(&mut b, "\u{7f}Night\r");
+        assert_eq!(b.lists[1].about.title, "Night");
+        b.click(Id::Take(0), None);
+        assert_eq!(b.lists[1].songs, Some(vec![]));
+        b.click(Id::More, Some((0.0, 0.0)));
+        b.act(Do::Delete);
+        assert!(b.lists.len() == 2 && b.menu.as_ref().is_some_and(|m| m.sure));
+        b.act(Do::DeleteNow);
+        assert_eq!((b.lists.len(), b.page), (1, Page::Home));
+    }
+    #[test]
+    fn a_youtube_playlist_can_be_copied_here() {
+        let mut a = app();
+        a.lists[0].songs = None;
+        a.go(Page::List(0));
+        a.asks.clear();
+        a.click(Id::More, Some((0.0, 0.0)));
+        a.act(Do::Copy);
+        a.news(News::Songs("P0".into(), vec![track("list0000001", "L1"), track("list0000002", "L2")], vec!["e1".into(), "e2".into()]));
+        assert!(a.lists[0].here() && a.lists[0].about.count == 2 && a.page == Page::List(1));
+    }
+    #[test]
+    fn searching_works_without_an_account() {
+        let mut a = app();
+        a.library = Library::Out;
+        a.key(0x46, true);
+        "mira\r".chars().for_each(|c| a.text(c));
+        assert_eq!(a.fx.browse.as_deref(), Some("mira"));
+        a.heard(&line(&["picked", "found000001"]));
+        let i = a.results[0];
+        assert_eq!((a.cur, a.page, a.songs[i].id.as_str()), (Some(i), Page::Search, "found000001"));
+        // While a song plays, a found one only joins the results.
+        a.playing = true;
+        a.heard(&line(&["picked", "found000002"]));
+        assert_eq!((a.cur, a.results.len()), (Some(i), 2));
+        assert_eq!(link("https://youtu.be/found000003?si=x"), Some(Link::Song("found000003".into())));
+        assert_eq!(link("https://music.youtube.com/watch?v=found000003&list=RDAMVM"), Some(Link::Song("found000003".into())));
+        assert_eq!(link("https://www.youtube.com/playlist?list=PLabcdefghijkl&si=1"), Some(Link::Playlist("PLabcdefghijkl".into())));
+        assert_eq!(link("youtube songs"), None);
+    }
+    #[test]
+    fn a_pasted_playlist_is_read_and_named() {
+        let mut a = app();
+        a.key(0x46, true);
+        (a.playing, a.ready) = (true, true);
+        a.typed = "https://www.youtube.com/playlist?list=PLabcdefghijkl".into();
+        a.say.clear();
+        a.text('\r');
+        assert!(a.say.is_empty() && a.fx.browse.is_none(), "the song isn't interrupted");
+        a.playing = false;
+        a.text('\r');
+        assert_eq!(a.say, [line(&["read", "PLabcdefghijkl"])]);
+        a.heard(&line(&["list", "read:PLabcdefghijkl", "list0000001,list0000002"]));
+        assert_eq!((a.rows().len(), a.typing, a.reading, a.loaded), (2, true, false, true));
+        assert!(a.lists[0].here() && a.say.last().unwrap().starts_with("cue"));
     }
     #[test]
     fn a_refresh_keeps_the_open_playlist() {

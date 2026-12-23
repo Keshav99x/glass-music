@@ -1,0 +1,11 @@
+/target
+# Google's client file and anything the app keeps for its user
+client_secret*.json
+google-client.json
+google-sign-in
+taste.json
+history*.json
+takeout*
+glass-music-notes.txt
+*.exe
+library.json

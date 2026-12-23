@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Player</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}#p,iframe{display:block;width:100%;height:100%;border:0}</style>
+<div id="p"></div>
+<script>
+// Talks to the app in short lines: a word, then values, split by a character no title contains.
+const CUT = '\u001f';
+const say = (...a) => chrome.webview.postMessage(a.join(CUT));
+// A new order to the player ends the search for an earlier list.
+let turn = 0;
+// The turn in which a song waits for its radio, and whether it should then stay paused.
+let busy = -1, hold = false;
+let y = null, ready = false, first = null, lastList = '';
+const run = {
+  cue: (id) => { turn++; y.cueVideoById(id); }, load: (id) => { turn++; y.loadVideoById(id); }, play: () => { hold = false; if (busy !== turn) y.playVideo(); }, pause: () => { hold = true; if (busy !== turn) y.pauseVideo(); },
+  chart: (list) => { y.cuePlaylist({ listType: 'playlist', list }); grab('chart'); },
+  // Reads a song's radio, then plays the song itself; without an answer it plays all the same.
+  start: (id, t) => {
+    y.cuePlaylist({ listType: 'playlist', list: 'RD' + id });
+    hold = false;
+    grab('start:' + id, 5, () => { y[hold ? 'cueVideoById' : 'loadVideoById']({ videoId: id, startSeconds: +t }); });
+  },
+  // Reads a song's radio without playing anything.
+  peek: (id) => { y.cuePlaylist({ listType: 'playlist', list: 'RD' + id }); grab('near:' + id, 12); },
+  seek: (t, end) => y.seekTo(+t, end === '1'), vol: (v) => { y.unMute(); y.setVolume(+v); },
+};
+// A playlist's songs are known a moment after it was asked for.
+const grab = (what, tries = 40, then) => { turn++; if (then) busy = turn; look(what, tries, turn, then); };
+const look = (what, tries, mine, then) => {
+  if (mine !== turn) return;
+  const l = (y.getPlaylist() || []).join(',');
+  if (l.includes(',') && l !== lastList) { lastList = l; say('list', what, l); }
+  else if (tries) return setTimeout(look, 250, what, tries - 1, mine, then);
+  else say('nolist', what);
+  busy = -1;
+  then?.();
+};
+chrome.webview.addEventListener('message', (e) => {
+  const [k, ...v] = e.data.split(CUT);
+  if (!ready) { (first = first || []).push([k, v]); return; }
+  run[k]?.(...v);
+});
+const time = () => say('time', y.getCurrentTime() || 0, y.getDuration() || 0);
+window.onYouTubeIframeAPIReady = () => {
+  y = new YT.Player('p', {
+    width: '100%', height: '100%',
+    playerVars: { controls: 0, disablekb: 1, playsinline: 1, rel: 0, origin: location.origin },
+    events: {
+      onReady: () => { ready = true; say('ready'); (first || []).forEach(([k, v]) => run[k]?.(...v)); },
+      onStateChange: (e) => { const d = y.getVideoData?.() || {}; say('state', e.data, d.video_id || '', d.title || '', d.author || ''); time(); },
+      onError: (e) => say('error', e.data),
+      onAutoplayBlocked: () => say('blocked'),
+    },
+  });
+};
+setInterval(() => { if (ready && y.getPlayerState() === 1) time(); }, 250);
+// The app keeps the picture stretched until the page has really taken its new size.
+addEventListener('resize', () => requestAnimationFrame(() => requestAnimationFrame(() => say('size', Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio)))));
+const s = document.createElement('script');
+s.src = 'https://www.youtube.com/iframe_api';
+s.onerror = () => say('offline');
+document.head.append(s);
+</script>
+</html>
